@@ -126,11 +126,43 @@ local function applyChapter(chapter)
   eachItem(get(get(chapter, "songInfo"), "songs"), applySong)
 end
 
+-- whether a song really has a chart at level i. its levels, difficulty and charter arrays are all four entries long
+-- whether or not the song has four charts, and the slots it doesn't have are placeholders: difficulty 0 and an empty
+-- charter. no chart of the game is difficulty 0 (that is where an "AT 0" comes from), so that is what tells them
+-- apart. when neither array can be read, the slot is taken at face value
+local function number(value)
+  if type(value) == "number" then return value end
+  local ok, n = pcall(function() return value + 0.0 end)
+  return ok and n or nil
+end
+
+local function realLevel(song, i)
+  local difficulties = get(song, "difficulty")
+  if difficulties ~= nil then
+    local ok, value = pcall(function() return difficulties[i] end)
+    if ok and value ~= nil then
+      local level = number(value)
+      if level then return level > 0 end
+    end
+  end
+  -- no difficulty to go by: an empty charter is the other mark of a slot a song doesn't fill
+  local charters = get(song, "charter")
+  if charters ~= nil then
+    local ok, value = pcall(function() return charters[i] end)
+    if ok and type(value) == "string" then return value ~= "" end
+  end
+  return true
+end
+
 -- a song of the catalog: each of its charts unlocked
 local function applyCharts(song)
   local id = get(song, "songsId")
   if not id then return end
   eachArray(get(song, "unlockInfo"), function(unlock, i)
+    -- a song's levels, difficulty and charter are arrays of four whether or not it has four charts: the ones it
+    -- doesn't have are placeholders, difficulty 0, and the game keeps them out of the song list by leaving
+    -- chartUnlocked false for them. unlocking one would add a level that isn't there, an "AT 0"
+    if not realLevel(song, i) then return end
     local kind = get(unlock, "unlockType")
     if kind and kind ~= ALWAYS then
       remember(("level\0%s\0%d"):format(id, i), kind)
@@ -271,22 +303,12 @@ hookMethod(CS.ChapterSelector, "LoadSongSelector", {
   before = function(selector) if enabled() then showCards(selector) end end,
 })
 
--- a song whose chart list is shorter than its difficulties (the game pads the missing ones) still shows every level
-local WIDTHS = { 200, 150, 115, 100 } -- LevelBar's width for 1 to 4 levels, as SongSelectorItem.ctor sets it
-
+-- a song list item is drawn from the charts the game found unlocked: SongSelectorItem.ctor sets PlayableLevelCount and
+-- SelectorTargetWidth itself, counting only real charts (4 with an AT, 3 without, 2 without an IN). it is left as the
+-- game made it, so a song without an AT keeps its three levels. only the lock is lifted
 hookMethod(CS.SongSelectorItem, ".ctor", 4, {
-  after = function(item, info)
+  after = function(item)
     if not enabled() then return end
-    local id = get(info, "songsId")
-    if not id or phigrospp.charts.custom(id) then return end
-    local levels = get(info, "levels")
-    local ok, count = pcall(function() return #levels end)
-    if not ok or count < 1 or count > 4 then return end
-    local playable = get(item, "<PlayableLevelCount>k__BackingField")
-    if playable and count > playable then
-      put(item, "<PlayableLevelCount>k__BackingField", count)
-      put(item, "<SelectorTargetWidth>k__BackingField", WIDTHS[count])
-    end
     put(item, "<Unlocked>k__BackingField", true)
   end,
 })

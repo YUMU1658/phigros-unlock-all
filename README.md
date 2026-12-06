@@ -66,10 +66,22 @@ Three safety nets on top:
 
 - `GameInformation.GetRemainingUnlockTimes` (keys left) answers `0` for `kind == 0` (songs) only, so collections,
   avatars and illustrations (kinds 1..3) keep their own keys.
-- `SongSelectorItem..ctor`: a song whose `unlockInfo` array is shorter than its difficulties (the game pads the rest)
-  gets its `PlayableLevelCount` and `SelectorTargetWidth` from the difficulty count, and `Unlocked = true`.
+- `SongSelectorItem..ctor`: only `Unlocked` is set. The level count and the bar's width are left alone, because the game
+  derives them from the charts it found unlocked and counts them down from four (`4 → 3 → 2`, width `100 → 115 → 150`),
+  which is how a song without an AT shows three levels.
 - Around `ChapterSelector.Start`: cards the screen already drew locked get `locked:SetActive(false)` and their
   `play` / `open` buttons made interactable.
+
+### Songs without an AT
+
+A song's `levels`, `difficulty` and `charter` arrays are four entries long whether or not it has four charts. The slots
+it doesn't fill are **placeholders**: `difficulty = 0`, an empty `charter`. The game keeps them off the song list by
+leaving their chart locked, and `SongSelectorItem..ctor` counts one level less for each.
+
+So the mod leaves a placeholder's `ChartUnlock.unlockType` alone instead of setting it to `-1`. Unlocking one would make
+the game count four levels and show the placeholder as an **"AT 0"**. `realLevel()` decides: a slot is real when its
+`difficulty` is above 0 (no chart in the game is difficulty 0), and an empty `charter` says the same when the difficulty
+array can't be read.
 
 ## Compatibility
 
@@ -93,7 +105,7 @@ Static, no device needed:
 ```bash
 luac5.4 -p init.lua                                  # syntax
 luacheck --config tests/.luacheckrc init.lua         # 0 warnings / 0 errors
-lua5.4 tests/run.lua                                 # 34 checks, all passing
+lua5.4 tests/run.lua                                 # 44 checks, all passing
 ```
 
 `tests/harness.lua` re-creates Phigros++'s `CS` / `hook` / `setting` / `button` / `link` / `row` surface and the parts of
@@ -101,7 +113,10 @@ the game's logic the result depends on (`CheckSongUnlock`'s `-1`/`0` branches, `
 `Unlocked = unlockType == -1`, a chapter card locked while `unlockMode ~= 0`). `tests/run.lua` asserts that:
 
 - with the switch off, the game's data doesn't change at all;
-- with it on, every chart of every song, every song list item and every chapter / chapter song answers "unlocked";
+- with it on, every **real** chart of every song answers unlocked, and no placeholder does;
+- a song without an AT keeps its three levels (width 115) and a song with one keeps four (width 100) — the regression
+  that used to show an "AT 0";
+- every song list item and every chapter / chapter song answers "unlocked";
 - the chapter screen's cards are unlocked and shown, including after a redraw;
 - `Lock everything again` restores the snapshot field by field;
 - unlocking twice changes nothing more;
@@ -144,7 +159,7 @@ adb logcat -c && adb logcat -s phigros++
 |---|---|
 | `init.lua` | the mod itself (the file a release's `mod.zip` carries at its root) |
 | `tests/harness.lua` | the Phigros++ / game test doubles |
-| `tests/run.lua` | the 34 checks |
+| `tests/run.lua` | the 44 checks |
 | `tests/.luacheckrc` | the same globals whitelist Phigros++ uses |
 | `notes/il2cpp-findings.md` | what the mod relies on, and how it was found (classes, offsets, RVAs, jump tables) |
 

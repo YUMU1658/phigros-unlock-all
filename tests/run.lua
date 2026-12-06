@@ -107,19 +107,33 @@ do
   for _, s in ipairs(world.songs) do
     local kind, charts = H.CheckSongUnlock(world, s.songsId)
     for i = 0, #s.levels - 1 do
-      if kind ~= -1 or not charts[i] then
+      -- a slot the song doesn't fill has no chart to unlock, and must stay locked, or it shows as an "AT 0"
+      local real = (s.difficulty[i] or 0) > 0
+      local want = real or nil
+      if kind ~= -1 or (want and not charts[i]) or (not real and charts[i]) then
         all = false
-        why = ("%s level %d: kind %s, chart %s"):format(s.songsId, i, tostring(kind), tostring(charts[i]))
+        why = ("%s level %d (real %s): kind %s, chart %s"):format(s.songsId, i, tostring(real), tostring(kind),
+          tostring(charts[i]))
       end
     end
   end
-  check("every chart of every song answers unlocked", all, why)
+  check("every real chart of every song answers unlocked, and no placeholder does", all, why)
 
   local items = true
   for _, s in ipairs(world.songs) do
     items = items and H.Item(world, s.songsId)["<Unlocked>k__BackingField"]
   end
   check("every song list item is Unlocked", items)
+
+  -- the regression: a song without an AT shows three levels, not four with an empty one
+  local noAt = H.Item(world, "Cipher:/2&//<|0.0")
+  check("a song without an AT keeps three levels", noAt["<PlayableLevelCount>k__BackingField"] == 3,
+    tostring(noAt["<PlayableLevelCount>k__BackingField"]))
+  check("and its level bar is the three level one", noAt["<SelectorTargetWidth>k__BackingField"] == 115,
+    tostring(noAt["<SelectorTargetWidth>k__BackingField"]))
+  local at = H.Item(world, "Glaciaxion.SunsetRay.0")
+  check("a song with an AT keeps four", at["<PlayableLevelCount>k__BackingField"] == 4)
+  check("and its level bar is the four level one", at["<SelectorTargetWidth>k__BackingField"] == 100)
 
   local chapters = true
   for i = 0, #world.chapters - 1 do
@@ -241,18 +255,22 @@ do
   check("an avatar's key is left alone", avatar == nil, tostring(avatar))
 end
 
--- 12: the song list's own items get every level -------------------------------------------------------------------
+-- 12: the mod leaves the level count to the game, which counts only the charts a song really has ------------------
 do
   local world6 = H.World()
   local mod6 = H.Load("init.lua", { cs = classes(world6, { selector = selector({}) }) })
   mod6.setting("Unlock everything", true)
-  -- a song whose chart list the game padded, with only one playable level
-  local item = { ["<Unlocked>k__BackingField"] = false, ["<PlayableLevelCount>k__BackingField"] = 1,
-    ["<SelectorTargetWidth>k__BackingField"] = 200 }
-  local info = world6.songs[1]
+
+  -- the game made a three level item for a song without an AT: the mod must not stretch it to four, which is what
+  -- showed an "AT 0" (difficulty 0, no charter) as a playable chart
+  local item = { ["<Unlocked>k__BackingField"] = false, ["<PlayableLevelCount>k__BackingField"] = 3,
+    ["<SelectorTargetWidth>k__BackingField"] = 115 }
+  local info = world6.songs[2] -- Cipher:/2&//<|0.0, three charts
   mod6.call("SongSelectorItem", ".ctor", item, info, -1, "", {})
-  check("a song's item takes every level", item["<PlayableLevelCount>k__BackingField"] == 4)
-  check("its level bar is as wide as the levels it shows", item["<SelectorTargetWidth>k__BackingField"] == 100)
+  check("a song's item keeps the level count the game gave it", item["<PlayableLevelCount>k__BackingField"] == 3,
+    tostring(item["<PlayableLevelCount>k__BackingField"]))
+  check("its level bar is left as the game set it", item["<SelectorTargetWidth>k__BackingField"] == 115,
+    tostring(item["<SelectorTargetWidth>k__BackingField"]))
   check("its item is unlocked", item["<Unlocked>k__BackingField"] == true)
 
   -- a custom chapter's song is left to its own chapter
@@ -280,7 +298,11 @@ do
     mod8.call("SongSelector", "Start", {})
     local charts = true
     for _, s in ipairs(world8.songs) do
-      for i = 0, #s.levels - 1 do charts = charts and s.unlockInfo[i].unlockType == -1 end
+      for i = 0, #s.levels - 1 do
+        -- the charts it really has are unlocked, the slots it doesn't fill are left locked
+        local want = (s.difficulty[i] or 0) > 0
+        if want then charts = charts and s.unlockInfo[i].unlockType == -1 end
+      end
     end
     check("the hooks it could make still unlock", charts)
     check("it counts the hooks it lost", mod8.links[1] and mod8.links[1].options.shown() == true)
@@ -289,6 +311,55 @@ do
     -- the ones that did load still run, and locking again still restores everything
     mod8.setting("Unlock everything", false)
     check("locking again still restores the game's own values", same(before8, snapshot(world8)))
+  end
+end
+
+-- 14: a placeholder level is never unlocked, however the game hands its difficulty out -------------------------
+do
+  local function unlocksFor(song, world)
+    local mod = H.Load("init.lua", { cs = classes(world, { selector = selector({}) }) })
+    mod.setting("Unlock everything", true)
+    mod.call("SongSelector", "Start", {})
+    local kinds = {}
+    for i = 0, 3 do kinds[i] = song.unlockInfo[i] and song.unlockInfo[i].unlockType end
+    return kinds
+  end
+  local world9 = H.World()
+  local song = world9.songs[2] -- three charts, a placeholder fourth
+  local kinds = unlocksFor(song, world9)
+  check("a real chart is unlocked", kinds[0] == -1 and kinds[1] == -1 and kinds[2] == -1)
+  check("a placeholder chart is left as the game had it", kinds[3] ~= -1, tostring(kinds[3]))
+
+  -- the difficulty array missing: the empty charter is the second mark of a placeholder
+  do
+    local w = H.World()
+    w.songs[2].difficulty = nil
+    local k = unlocksFor(w.songs[2], w)
+    check("without a difficulty array, an empty charter still marks a placeholder", k[3] ~= -1, tostring(k[3]))
+  end
+
+  -- neither array there: the slots are taken at face value, which unlocks everything
+  do
+    local w = H.World()
+    w.songs[2].difficulty, w.songs[2].charter = nil, nil
+    local k = unlocksFor(w.songs[2], w)
+    check("with neither array, the slots are taken at face value", k[3] == -1, tostring(k[3]))
+  end
+
+  -- a difficulty the game hands over as something that isn't a plain Lua number but still reads as one
+  do
+    local w = H.World()
+    local real = w.songs[2].difficulty
+    w.songs[2].charter = nil -- so the difficulty is the only thing that can tell the slots apart
+    w.songs[2].difficulty = setmetatable({}, {
+      __index = function(_, i)
+        if i == 3 then return setmetatable({}, { __add = function() return 0 end }) end
+        return real[i]
+      end,
+    })
+    local k = unlocksFor(w.songs[2], w)
+    check("a difficulty that reads as 0 is a placeholder", k[3] ~= -1, tostring(k[3]))
+    check("and the real ones beside it are still unlocked", k[0] == -1 and k[2] == -1, tostring(k[0]))
   end
 end
 

@@ -28,22 +28,34 @@ local function ChapterSongItem(id, kind, secret) return { songsId = id, unlockTy
 
 function M.World()
   local songs = {}
+  -- a song as the game holds it: levels, difficulty and charter are four entries long, and a chart the song doesn't
+  -- have is a placeholder with difficulty 0 and an empty charter
   local defs = {
-    { "Glaciaxion.SunsetRay.0", { ALWAYS, ALWAYS, ALWAYS, ALWAYS } },
-    { "Cipher:/2&//<|0.0", { 0, 0, 0 } },
-    { "Introduction.0", { ALWAYS } },
-    { "Chapter8.TheChariotREVIIVAL.0", { 0, 0, 0, 0 } },
-    { "C9AboutTheUniverse.0", { 2, 2, 0 } },
-    { "Lyrith.-Journey-.0", { ALWAYS, ALWAYS, 1, ALWAYS } },
+    { "Glaciaxion.SunsetRay.0", { ALWAYS, ALWAYS, ALWAYS, ALWAYS }, { 8, 12, 15, 16 } },
+    { "Cipher:/2&//<|0.0", { 0, 0, 0 }, { 6, 11, 14 } },                -- EZ, HD, IN, no AT
+    { "Introduction.0", { ALWAYS }, { 1 } },                            -- one level only
+    { "Chapter8.TheChariotREVIIVAL.0", { 0, 0, 0, 0 }, { 9, 13, 15, 16 } },
+    { "C9AboutTheUniverse.0", { 2, 2, 0 }, { 11, 14, 16 } },            -- no AT, keyed
+    { "Lyrith.-Journey-.0", { ALWAYS, ALWAYS, 1, ALWAYS }, { 7, 12, 15, 16 } },
   }
   local LEVELS = { "EZ", "HD", "IN", "AT" }
   for _, d in ipairs(defs) do
-    local unlocks, levels = {}, {}
+    local unlocks, levels, difficulties, charters = {}, {}, {}, {}
     for i, kind in ipairs(d[2]) do
       unlocks[i] = ChartUnlock(kind)
       levels[i] = LEVELS[i]
+      difficulties[i] = d[3][i]
+      charters[i] = d[3][i] and "charter" or ""
     end
-    songs[#songs + 1] = { songsId = d[1], levels = Array(levels), unlockInfo = Array(unlocks) }
+    -- the slots the song doesn't fill: still four entries, difficulty 0, no charter
+    for i = #d[2] + 1, 4 do
+      unlocks[i] = ChartUnlock(0)
+      levels[i] = LEVELS[i]
+      difficulties[i] = 0
+      charters[i] = ""
+    end
+    songs[#songs + 1] = { songsId = d[1], levels = Array(levels), difficulty = Array(difficulties),
+      charter = Array(charters), unlockInfo = Array(unlocks) }
   end
   local chapters = Array({
     { chapterCode = "MainStory1", unlockInfo = { unlockMode = SHOWN },
@@ -58,36 +70,47 @@ function M.World()
   return { chapters = chapters, song = { AllSongsBypassLimited = List(songs) }, songs = songs }
 end
 
--- the game's decision, as GameInformation.CheckSongUnlock makes it for these branches: the charts of a song -1
--- (always unlocked) or 0 (played) are unlocked
+-- the game's decision, as GameInformation.CheckSongUnlock makes it for these branches. a chart is unlocked when its
+-- ChartUnlock says -1 (always), or when it says 0 (normal) and the player has a record for it. a song's own unlockType
+-- is -1 only when every chart it really has says -1: a placeholder slot is not a chart, and doesn't count
 function M.CheckSongUnlock(world, id)
   local song
   for _, s in ipairs(world.songs) do
     if s.songsId == id then song = s end
   end
   if not song then error("no song " .. tostring(id)) end
-  local kind, chart = nil, {}
+  local played = world.played or {}
+  local kind, chart = -1, {}
   for i = 0, #song.levels - 1 do
     local k = song.unlockInfo[i] and song.unlockInfo[i].unlockType or 0
-    chart[i] = k == -1 or k == 0
-    if k ~= -1 and kind == nil then kind = 0 end
+    local real = (song.difficulty[i] or 0) > 0
+    chart[i] = real and (k == -1 or (k == 0 and played[id .. "/" .. i] == true))
+    if real and k ~= -1 then kind = 0 end
   end
-  if kind == nil then kind = -1 end
   return kind, chart
 end
 
--- SongSelectorItem.ctor's own line: Unlocked = unlockType == -1
+-- SongSelectorItem.ctor: Unlocked = unlockType == -1, and the level bar from the charts the game found unlocked.
+-- PlayableLevelCount and SelectorTargetWidth come out of chartUnlockInfo at 0x1DB1030..0x1DB1054, which counts down
+-- from four: four levels unless the fourth chart isn't unlocked, then three unless the third isn't either, then two
+-- unless the second isn't either. a level the song doesn't have is a chart the game left locked, so it counts one less
 function M.Item(world, id)
   local kind, charts = M.CheckSongUnlock(world, id)
   local song
   for _, s in ipairs(world.songs) do
     if s.songsId == id then song = s end
   end
+  local STEPS = { { 4, 100 }, { 3, 115 }, { 2, 150 }, { 1, 200 } } -- as the ctor's constants have them
+  local playable, width = 4, 100
+  for level = 4, 2, -1 do
+    if charts[level - 1] then break end
+    playable, width = STEPS[5 - level + 1][1], STEPS[5 - level + 1][2]
+  end
   return {
     songInfo = song,
     ["<Unlocked>k__BackingField"] = kind == -1,
-    ["<PlayableLevelCount>k__BackingField"] = #song.levels,
-    ["<SelectorTargetWidth>k__BackingField"] = 200,
+    ["<PlayableLevelCount>k__BackingField"] = playable,
+    ["<SelectorTargetWidth>k__BackingField"] = width,
     unlockType = kind,
     chartUnlock = charts,
   }
