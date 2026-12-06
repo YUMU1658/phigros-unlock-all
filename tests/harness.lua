@@ -103,6 +103,7 @@ M.toasts, M.timers, M.afters = {}, {}, {}
 function M.Load(path, opts)
   opts = opts or {}
   local handlers, settings, buttons, rows, tabs = {}, {}, {}, {}, {}
+  local links = {}
   local values, writes = {}, {}
   local backup = {}
 
@@ -136,11 +137,14 @@ function M.Load(path, opts)
       end
     end,
     button = function(label, fn, options) buttons[#buttons + 1] = { label = label, fn = fn, options = options } end,
+    link = function(label, fn, options) links[#links + 1] = { label = label, fn = fn, options = options } end,
     row = function(height, draw, options) rows[#rows + 1] = { height = height, draw = draw, options = options } end,
     tab = function(name) tabs[#tabs + 1] = name end,
     toast = function(message) M.toasts[#M.toasts + 1] = message end,
     hook = function(class, name, params, callbacks)
       if type(params) == "table" then callbacks = params end
+      -- a method this version of the game doesn't have, as hook() raises for it
+      if opts.moved and opts.moved[name] then error(("%s has no method %s"):format(tostring(class), name), 2) end
       local list = opts.hooks or {}
       list[#list + 1] = { class = class, name = name, callbacks = callbacks }
       opts.hooks = list
@@ -170,6 +174,7 @@ function M.Load(path, opts)
     hooks = opts.hooks or {},
     settings = settings,
     buttons = buttons,
+    links = links,
     rows = rows,
     tabs = tabs,
     values = values,

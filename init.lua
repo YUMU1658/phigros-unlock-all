@@ -19,6 +19,19 @@ local ALWAYS, SHOWN = -1, 0 -- ChartUnlock.unlockType "always unlocked", secretT
 
 local enabled = setting(LABEL, false, { tab = TAB })
 
+-- whether every hook this mod needs could be made. a game update that moves one of the methods they name leaves the
+-- rest of the mod working: it unlocks what it can and says so, rather than failing to load at all
+local missing = 0
+
+local function hookMethod(class, name, params, callbacks)
+  local ok = pcall(function() hook(class, name, params, callbacks) end)
+  if not ok then
+    missing = missing + 1
+    print(("unlock-all: %s.%s moved in this version of the game"):format(tostring(class), name))
+  end
+  return ok
+end
+
 -- the game's objects ---------------------------------------------------------------------------------------------
 
 -- a member of one of the game's objects, nil when this version of the game doesn't have it. a game update may move
@@ -246,22 +259,22 @@ end
 
 -- the game reads the rules when a screen starts, and the chapter screen draws its cards while it does: the rules are
 -- set before, the cards once it is done
-hook(CS.SongSelector, "Start", { before = apply })
-hook(CS.ChapterSelector, "Start", {
+hookMethod(CS.SongSelector, "Start", { before = apply })
+hookMethod(CS.ChapterSelector, "Start", {
   before = function(selector)
     apply()
     if enabled() then showCards(selector) end
   end,
   after = function(selector) if enabled() then showCards(selector) end end,
 })
-hook(CS.ChapterSelector, "LoadSongSelector", {
+hookMethod(CS.ChapterSelector, "LoadSongSelector", {
   before = function(selector) if enabled() then showCards(selector) end end,
 })
 
 -- a song whose chart list is shorter than its difficulties (the game pads the missing ones) still shows every level
 local WIDTHS = { 200, 150, 115, 100 } -- LevelBar's width for 1 to 4 levels, as SongSelectorItem.ctor sets it
 
-hook(CS.SongSelectorItem, ".ctor", 4, {
+hookMethod(CS.SongSelectorItem, ".ctor", 4, {
   after = function(item, info)
     if not enabled() then return end
     local id = get(info, "songsId")
@@ -280,14 +293,14 @@ hook(CS.SongSelectorItem, ".ctor", 4, {
 
 -- a key the player doesn't have holds a song back: none is left to find. collections and avatars (kinds 1 to 3) are
 -- left as they are
-hook(CS.GameInformation, "GetRemainingUnlockTimes", {
+hookMethod(CS.GameInformation, "GetRemainingUnlockTimes", {
   after = function(_, _, kind)
     if enabled() and kind == 0 then return 0 end
   end,
 })
 
 -- the catalog is made once, when GameInformation starts: a reload after that applies again
-hook(CS.GameInformation, "Awake", { after = apply })
+hookMethod(CS.GameInformation, "Awake", { after = apply })
 
 on("load", apply)
 
@@ -336,6 +349,17 @@ button("Lock everything again", function()
   restore()
   toast("Locked again: go back to the song list, or restart the game")
 end, { tab = TAB, danger = true, shown = function() return enabled() or changes > 0 end })
+
+-- a game update moved one of the methods this mod hooks: what it couldn't take, and what still works
+link(function() return ("%d hooks of this mod are missing on this game"):format(missing) end, function()
+  phigrospp.ui.confirm({
+    title = "Part of this mod can't run",
+    message = ("This version of the game moved %d of the methods the mod hooks. Unlocking still rewrites the "
+      .. "catalogue, but a screen the game fills from its own copy of the rules may show a lock. Check the mod's "
+      .. "page for a release for this game version."):format(missing),
+    yes = "OK", no = false,
+  })
+end, { tab = TAB, shown = function() return missing > 0 end })
 
 row(150, function(area, font)
   local width = area.rect.m_Width

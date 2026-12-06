@@ -1,4 +1,4 @@
--- runs unlock-all.lua against the harness: the rows are where the plan says, the switch unlocks the game's data so
+-- runs init.lua against the harness: the rows are where the plan says, the switch unlocks the game's data so
 -- that the game's own checks answer "unlocked", locking again restores exactly what was there, and nothing throws
 -- while the game has no catalog or lost a field
 package.path = "tests/?.lua;" .. package.path
@@ -68,7 +68,7 @@ end
 -- 1: the rows -----------------------------------------------------------------------------------------------------
 do
   local world = H.World()
-  local mod = H.Load("unlock-all.lua", { cs = classes(world, { selector = selector({}) }) })
+  local mod = H.Load("init.lua", { cs = classes(world, { selector = selector({}) }) })
   local settings = {}
   for _, s in ipairs(mod.settings) do settings[s.label] = s end
   local switch = settings["Unlock everything"]
@@ -87,7 +87,7 @@ end
 do
   local world = H.World()
   local before = snapshot(world)
-  local mod = H.Load("unlock-all.lua", { cs = classes(world, { selector = selector({}) }) })
+  local mod = H.Load("init.lua", { cs = classes(world, { selector = selector({}) }) })
   mod.event("load")
   mod.call("SongSelector", "Start", {})
   mod.call("ChapterSelector", "Start", selector({}))
@@ -97,7 +97,7 @@ end
 -- 3: on, the game's own checks answer unlocked -----------------------------------------------------------------------
 local world = H.World()
 local before = snapshot(world)
-local mod = H.Load("unlock-all.lua", { cs = classes(world, { selector = selector({}) }) })
+local mod = H.Load("init.lua", { cs = classes(world, { selector = selector({}) }) })
 
 mod.setting("Unlock everything", true)
 mod.call("SongSelector", "Start", {})
@@ -143,7 +143,7 @@ do
   local screen = selector(cards)
   local world2 = H.World()
   local cs = classes(world2, { selector = screen })
-  local mod2 = H.Load("unlock-all.lua", { cs = cs })
+  local mod2 = H.Load("init.lua", { cs = cs })
   mod2.setting("Unlock everything", true)
   mod2.call("ChapterSelector", "Start", screen)
   local unlocked = true
@@ -177,7 +177,7 @@ end
 -- 7: the button unlocks too, and the switch is what the app saved -------------------------------------------------
 do
   local world7 = H.World()
-  local mod7 = H.Load("unlock-all.lua", { cs = classes(world7, { selector = selector({}) }) })
+  local mod7 = H.Load("init.lua", { cs = classes(world7, { selector = selector({}) }) })
   mod7.buttons[1].fn()
   local item = H.Item(world7, world7.songs[2].songsId)
   check("the unlock button unlocks", item["<Unlocked>k__BackingField"] == true)
@@ -188,7 +188,7 @@ end
 -- 8: before the game's catalog exists nothing throws ---------------------------------------------------------------
 do
   H.timers = {}
-  local mod = H.Load("unlock-all.lua", {
+  local mod = H.Load("init.lua", {
     cs = { UnityEngine = { Object = { FindObjectOfType = function() return nil end } }, GameInformation = { main = nil },
       SongSelector = {}, ChapterSelector = {}, SongSelectorItem = {}, ChapterInfo = {} },
   })
@@ -209,7 +209,7 @@ do
   world3.chapters[0].unlockInfo = nil
   world3.chapters[1].songInfo = nil
   world3.songs[1].unlockInfo = nil
-  local mod3 = H.Load("unlock-all.lua", { cs = classes(world3, { selector = selector({}) }) })
+  local mod3 = H.Load("init.lua", { cs = classes(world3, { selector = selector({}) }) })
   local ok = pcall(function()
     mod3.setting("Unlock everything", true)
     mod3.call("SongSelector", "Start", {})
@@ -221,7 +221,7 @@ end
 -- 10: nothing of the game's is written ----------------------------------------------------------------------------
 do
   local world4 = H.World()
-  local mod4 = H.Load("unlock-all.lua", { cs = classes(world4, { selector = selector({}) }) })
+  local mod4 = H.Load("init.lua", { cs = classes(world4, { selector = selector({}) }) })
   mod4.setting("Unlock everything", true)
   mod4.call("SongSelector", "Start", {})
   check("no save, no record, no file", #mod4.writes == 0, #mod4.writes .. " writes")
@@ -230,7 +230,7 @@ end
 -- 11: keys are answered for songs only ----------------------------------------------------------------------------
 do
   local world5 = H.World()
-  local mod5 = H.Load("unlock-all.lua", { cs = classes(world5, { selector = selector({}) }) })
+  local mod5 = H.Load("init.lua", { cs = classes(world5, { selector = selector({}) }) })
   mod5.call("SongSelector", "Start", {})
   local locked = mod5.call("GameInformation", "GetRemainingUnlockTimes", world5, "a key", 0)
   check("a key is left alone while off", locked == nil, tostring(locked))
@@ -244,7 +244,7 @@ end
 -- 12: the song list's own items get every level -------------------------------------------------------------------
 do
   local world6 = H.World()
-  local mod6 = H.Load("unlock-all.lua", { cs = classes(world6, { selector = selector({}) }) })
+  local mod6 = H.Load("init.lua", { cs = classes(world6, { selector = selector({}) }) })
   mod6.setting("Unlock everything", true)
   -- a song whose chart list the game padded, with only one playable level
   local item = { ["<Unlocked>k__BackingField"] = false, ["<PlayableLevelCount>k__BackingField"] = 1,
@@ -258,11 +258,38 @@ do
   -- a custom chapter's song is left to its own chapter
   local custom = { songsId = "my.chapter.song.0", levels = H.Array({ "EZ" }), unlockInfo = H.Array({ { unlockType = 0 } }) }
   local mine = { ["<Unlocked>k__BackingField"] = false, ["<PlayableLevelCount>k__BackingField"] = 1 }
-  local mod7 = H.Load("unlock-all.lua", { cs = classes(world6, { selector = selector({}) }),
+  local mod7 = H.Load("init.lua", { cs = classes(world6, { selector = selector({}) }),
     custom = { ["my.chapter.song.0"] = true } })
   mod7.setting("Unlock everything", true)
   mod7.call("SongSelectorItem", ".ctor", mine, custom, -1, "", {})
   check("a custom song's item is left alone", mine["<PlayableLevelCount>k__BackingField"] == 1)
+end
+
+-- 13: a game update that moved a hooked method still loads, unlocks what it can, and says what is missing ---------
+do
+  local world8 = H.World()
+  local before8 = snapshot(world8)
+  local loaded, mod8 = pcall(H.Load, "init.lua", {
+    cs = classes(world8, { selector = selector({}) }),
+    moved = { GetRemainingUnlockTimes = true, LoadSongSelector = true },
+  })
+  check("a moved method doesn't keep the mod from loading", loaded, tostring(mod8))
+
+  if loaded then
+    mod8.setting("Unlock everything", true)
+    mod8.call("SongSelector", "Start", {})
+    local charts = true
+    for _, s in ipairs(world8.songs) do
+      for i = 0, #s.levels - 1 do charts = charts and s.unlockInfo[i].unlockType == -1 end
+    end
+    check("the hooks it could make still unlock", charts)
+    check("it counts the hooks it lost", mod8.links[1] and mod8.links[1].options.shown() == true)
+    check("and says how many", mod8.links[1].label() == "2 hooks of this mod are missing on this game",
+      mod8.links[1].label())
+    -- the ones that did load still run, and locking again still restores everything
+    mod8.setting("Unlock everything", false)
+    check("locking again still restores the game's own values", same(before8, snapshot(world8)))
+  end
 end
 
 print(("\n%d checks, %d failed"):format(checks, failures))
