@@ -1,0 +1,347 @@
+-- Phigros++ mod: unlocks every song, every difficulty and every chapter card of the game's own catalog, from the rows
+-- of an "Unlock" tab in the settings. Nothing is written to the game's save: the game decides what is locked from data
+-- it keeps in memory when it builds a screen, so this mod rewrites that data in place and remembers what it was, which
+-- "Lock everything again" puts back.
+--
+-- what is rewritten, as the game's own code reads it (see notes/il2cpp-findings.md):
+--   Chapter.unlockInfo.unlockMode          0 = always unlocked, 1..4 = a condition (a song at 880k, keys...)
+--   ChapterInfo.unlockInfo.unlockMode      the same, on each card of the chapter screen
+--   ChapterSongItem.unlockType             -1 = always unlocked, 0 = normal, 1 = bought, 2..4 = keys
+--   ChapterSongItem.secretType             0 = always shown, 1..3 = shown once unlocked
+--   SongsItem.unlockInfo[i].unlockType     one ChartUnlock per difficulty, -1 = always unlocked
+-- and GameInformation.GetRemainingUnlockTimes, which the game asks for keys (0 left = unlocked).
+
+local UE = CS.UnityEngine
+
+local TAB = "Unlock"
+local LABEL = "Unlock everything"
+local ALWAYS, SHOWN = -1, 0 -- ChartUnlock.unlockType "always unlocked", secretType / unlockMode "no condition"
+
+local enabled = setting(LABEL, false, { tab = TAB })
+
+-- the game's objects ---------------------------------------------------------------------------------------------
+
+-- a member of one of the game's objects, nil when this version of the game doesn't have it. a game update may move
+-- things around, and a mod must never break a screen it has nothing to do with
+local function get(object, name)
+  if object == nil then return nil end
+  local ok, value = pcall(function() return object[name] end)
+  if ok then return value end
+end
+
+local function put(object, name, value)
+  if object == nil then return false end
+  return (pcall(function() object[name] = value end))
+end
+
+-- the GameInformation of the running app, nil before it is made
+local function game()
+  local ok, main = pcall(function() return CS.GameInformation.main end)
+  return ok and main or nil
+end
+
+local function find(class)
+  local ok, found = pcall(function() return UE.Object.FindObjectOfType(class) end)
+  return ok and found or nil
+end
+
+-- the lists the game filled itself (a List<T> has _size and _items)
+local function eachItem(list, fn)
+  local size, items = get(list, "_size"), get(list, "_items")
+  if not size or not items then return end
+  for i = 0, size - 1 do
+    local item = items[i]
+    if item then fn(item, i) end
+  end
+end
+
+-- the arrays the game made (indexed from 0, their length through #)
+local function eachArray(array, fn)
+  if array == nil then return end
+  local ok, count = pcall(function() return #array end)
+  if not ok then return end
+  for i = 0, count - 1 do
+    local item = array[i]
+    if item then fn(item, i) end
+  end
+end
+
+-- what the game had, by a key that outlives a reload (a game object doesn't). numbers only:
+--   "chapter\0<code>"    the unlockMode of a chapter
+--   "card\0<code>"       the unlockMode of one of its cards
+--   "song\0<id>"         the unlockType of a chapter song
+--   "secret\0<id>"       the secretType of a chapter song
+--   "level\0<id>\0<i>"   the unlockType of the i-th chart of a song
+local saved, changes = {}, 0
+
+local function remember(key, value)
+  if saved[key] == nil then
+    saved[key] = value
+    changes = changes + 1
+  end
+end
+
+local function recall(object, key, name)
+  if saved[key] ~= nil then put(object, name, saved[key]) end
+end
+
+-- a song of a chapter: always unlocked, always shown
+local function applySong(item)
+  local id = get(item, "songsId")
+  if not id then return end
+  local kind = get(item, "unlockType")
+  if kind and kind ~= ALWAYS then
+    remember("song\0" .. id, kind)
+    put(item, "unlockType", ALWAYS)
+  end
+  local secret = get(item, "secretType")
+  if secret and secret ~= SHOWN then
+    remember("secret\0" .. id, secret)
+    put(item, "secretType", SHOWN)
+  end
+end
+
+local function applyChapter(chapter)
+  local code, info = get(chapter, "chapterCode"), get(chapter, "unlockInfo")
+  if code and info then
+    local mode = get(info, "unlockMode")
+    if mode and mode ~= SHOWN then
+      remember("chapter\0" .. code, mode)
+      put(info, "unlockMode", SHOWN)
+    end
+  end
+  eachItem(get(get(chapter, "songInfo"), "songs"), applySong)
+end
+
+-- a song of the catalog: each of its charts unlocked
+local function applyCharts(song)
+  local id = get(song, "songsId")
+  if not id then return end
+  eachArray(get(song, "unlockInfo"), function(unlock, i)
+    local kind = get(unlock, "unlockType")
+    if kind and kind ~= ALWAYS then
+      remember(("level\0%s\0%d"):format(id, i), kind)
+      put(unlock, "unlockType", ALWAYS)
+    end
+  end)
+end
+
+-- the cards of the chapter screen: _chapterInfos once the screen collected them, its panel's children before that
+local function eachCard(selector, fn)
+  eachArray(get(selector, "_chapterInfos"), fn)
+  local panel = get(selector, "chapterPanel")
+  if panel == nil then return end
+  local ok, count = pcall(function() return panel.childCount end)
+  if not ok then return end
+  for i = 0, count - 1 do
+    local got, card = pcall(function() return panel:GetChild(i):GetComponent(CS.ChapterInfo) end)
+    if got and card then fn(card) end
+  end
+end
+
+-- one card of the chapter screen: its own copy of the rules, which the screen reads before the chapter's
+local function applyCard(card)
+  local code, info = get(card, "chapterCode"), get(card, "unlockInfo")
+  if not code or not info then return end
+  local mode = get(info, "unlockMode")
+  if mode and mode ~= SHOWN then
+    remember("card\0" .. code, mode)
+    put(info, "unlockMode", SHOWN)
+  end
+end
+
+-- a card the screen drew locked stays locked until it draws it again, which it only does for the one it opens
+local function showCards(selector)
+  eachCard(selector, function(card)
+    applyCard(card)
+    local locked = get(card, "locked")
+    if locked then pcall(function() locked:SetActive(false) end) end
+    for _, name in ipairs({ "play", "open" }) do
+      local button = get(card, name)
+      if button then pcall(function() button.interactable = true end) end
+    end
+  end)
+end
+
+-- every chapter and song of the catalog, now. false while the game has no catalog to rewrite yet
+local function eachWorld(fn)
+  local main = game()
+  if main == nil then return false end
+  local chapters = get(main, "chapters")
+  if chapters == nil then return false end
+  eachArray(chapters, fn)
+  eachItem(get(get(main, "song"), "AllSongsBypassLimited"), applyCharts)
+  return true
+end
+
+-- the game's own values again ------------------------------------------------------------------------------------
+
+local function restore()
+  local main = game()
+  if main ~= nil then
+    eachArray(get(main, "chapters"), function(chapter)
+      local code = get(chapter, "chapterCode")
+      if code then recall(get(chapter, "unlockInfo"), "chapter\0" .. code, "unlockMode") end
+      eachItem(get(get(chapter, "songInfo"), "songs"), function(item)
+        local id = get(item, "songsId")
+        if not id then return end
+        recall(item, "song\0" .. id, "unlockType")
+        recall(item, "secret\0" .. id, "secretType")
+      end)
+    end)
+    eachItem(get(get(main, "song"), "AllSongsBypassLimited"), function(song)
+      local id = get(song, "songsId")
+      if not id then return end
+      eachArray(get(song, "unlockInfo"), function(unlock, i)
+        recall(unlock, ("level\0%s\0%d"):format(id, i), "unlockType")
+      end)
+    end)
+  end
+  local selector = find(CS.ChapterSelector)
+  if selector then
+    eachCard(selector, function(card)
+      local code = get(card, "chapterCode")
+      if code then recall(get(card, "unlockInfo"), "card\0" .. code, "unlockMode") end
+    end)
+  end
+  saved, changes = {}, 0
+end
+
+-- what the rows say: the songs, charts and chapters this mod unlocked
+local function counts()
+  local songs, charts, chapters = 0, 0, 0
+  for key in pairs(saved) do
+    if key:sub(1, 6) == "level\0" then
+      charts = charts + 1
+    elseif key:sub(1, 5) == "song\0" then
+      songs = songs + 1
+    elseif key:sub(1, 5) == "card\0" then
+      chapters = chapters + 1
+    end
+  end
+  return songs, charts, chapters
+end
+
+-- applying --------------------------------------------------------------------------------------------------------
+
+local retrying -- the timer waiting for the game to have a catalog
+
+local function apply()
+  if not enabled() then return end
+  local worked, ready = pcall(eachWorld, applyChapter)
+  if worked and ready then return end
+  -- before the game built its catalog (a reload in a menu): try again in a moment, twenty times
+  if retrying then return end
+  local tries = 0
+  retrying = every(0.5, function()
+    tries = tries + 1
+    local done, there = pcall(eachWorld, applyChapter)
+    if tries >= 20 or (enabled() and done and there) then
+      local stop = retrying
+      retrying = nil
+      stop()
+    end
+  end)
+end
+
+-- the game reads the rules when a screen starts, and the chapter screen draws its cards while it does: the rules are
+-- set before, the cards once it is done
+hook(CS.SongSelector, "Start", { before = apply })
+hook(CS.ChapterSelector, "Start", {
+  before = function(selector)
+    apply()
+    if enabled() then showCards(selector) end
+  end,
+  after = function(selector) if enabled() then showCards(selector) end end,
+})
+hook(CS.ChapterSelector, "LoadSongSelector", {
+  before = function(selector) if enabled() then showCards(selector) end end,
+})
+
+-- a song whose chart list is shorter than its difficulties (the game pads the missing ones) still shows every level
+local WIDTHS = { 200, 150, 115, 100 } -- LevelBar's width for 1 to 4 levels, as SongSelectorItem.ctor sets it
+
+hook(CS.SongSelectorItem, ".ctor", 4, {
+  after = function(item, info)
+    if not enabled() then return end
+    local id = get(info, "songsId")
+    if not id or phigrospp.charts.custom(id) then return end
+    local levels = get(info, "levels")
+    local ok, count = pcall(function() return #levels end)
+    if not ok or count < 1 or count > 4 then return end
+    local playable = get(item, "<PlayableLevelCount>k__BackingField")
+    if playable and count > playable then
+      put(item, "<PlayableLevelCount>k__BackingField", count)
+      put(item, "<SelectorTargetWidth>k__BackingField", WIDTHS[count])
+    end
+    put(item, "<Unlocked>k__BackingField", true)
+  end,
+})
+
+-- a key the player doesn't have holds a song back: none is left to find. collections and avatars (kinds 1 to 3) are
+-- left as they are
+hook(CS.GameInformation, "GetRemainingUnlockTimes", {
+  after = function(_, _, kind)
+    if enabled() and kind == 0 then return 0 end
+  end,
+})
+
+-- the catalog is made once, when GameInformation starts: a reload after that applies again
+hook(CS.GameInformation, "Awake", { after = apply })
+
+on("load", apply)
+
+on("scene", function(name)
+  if not enabled() then return end
+  apply()
+  -- a chapter screen redraws its cards after a song, when their rules are the game's again
+  if name == "ChapterSelector" then
+    after(0, function()
+      if not enabled() then return end
+      local selector = find(CS.ChapterSelector)
+      if selector then showCards(selector) end
+    end)
+  end
+end)
+
+on("setting", function(label, value)
+  if label ~= LABEL then return end
+  if not value then
+    restore()
+    return toast("Locked again: go back to the song list, or restart the game")
+  end
+  apply()
+  local songs, charts, chapters = counts()
+  toast(changes > 0 and ("Unlocked %d songs, %d charts and %d chapters"):format(songs, charts, chapters)
+    or "Everything was already unlocked")
+end)
+
+-- the rows ---------------------------------------------------------------------------------------------------------
+
+button(function()
+  if not enabled() then
+    return changes > 0 and "Locked again: turn the switch back on to unlock" or "Unlock every chart and chapter"
+  end
+  if changes == 0 then return "Everything is already unlocked" end
+  return ("Unlocked: %d songs, %d charts, %d chapters"):format(counts())
+end, function()
+  if not enabled() then enabled(true) end
+  apply()
+  if changes == 0 then return toast("Everything was already unlocked") end
+  toast(("Unlocked %d songs, %d charts and %d chapters"):format(counts()))
+end, { tab = TAB })
+
+button("Lock everything again", function()
+  enabled(false)
+  restore()
+  toast("Locked again: go back to the song list, or restart the game")
+end, { tab = TAB, danger = true, shown = function() return enabled() or changes > 0 end })
+
+row(150, function(area, font)
+  local width = area.rect.m_Width
+  -- a row is laid out from its bottom left corner, as update.lua's preview row is
+  local text = phigrospp.ui.text(area, "unlock-all-note", font, { 0, 145 }, { width, 0 }, 24, 0, { 0, 1 })
+  text.text = "Only what the game keeps in memory changes: no record, no RKS and no save is written. A reload of " ..
+    "the mods keeps the game's values as it finds them, so turn the switch back on after one."
+  text.color, text.horizontalOverflow = { 1, 1, 1, 0.6 }, 0 -- UpperLeft, Wrap
+end, { tab = TAB })

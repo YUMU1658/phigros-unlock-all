@@ -1,0 +1,226 @@
+-- a stand-in for Phigros++ and the game, to run unlock-all.lua outside of the app: the classes it reaches and the
+-- parts of the game's own logic its result depends on (see notes/il2cpp-findings.md), nothing else
+
+local M = {}
+
+-- a C# array as Phigros++ hands one out: indexed from 0, its length through #
+local function Array(items)
+  local stored = {}
+  for i, item in ipairs(items) do stored[i - 1] = item end
+  return setmetatable(stored, { __len = function() return #items end })
+end
+
+-- a List<T> as the game filled it: _size and _items, indexed from 0
+local function List(items)
+  local stored = {}
+  for i, item in ipairs(items) do stored[i - 1] = item end
+  return { _size = #items, _items = stored }
+end
+
+M.Array, M.List = Array, List
+
+local ALWAYS, SHOWN = -1, 0
+
+local function ChartUnlock(kind) return { unlockType = kind, unlockInfo = {} } end
+local function ChapterSongItem(id, kind, secret) return { songsId = id, unlockType = kind, secretType = secret } end
+
+-- the game's data ------------------------------------------------------------------------------------------------
+
+function M.World()
+  local songs = {}
+  local defs = {
+    { "Glaciaxion.SunsetRay.0", { ALWAYS, ALWAYS, ALWAYS, ALWAYS } },
+    { "Cipher:/2&//<|0.0", { 0, 0, 0 } },
+    { "Introduction.0", { ALWAYS } },
+    { "Chapter8.TheChariotREVIIVAL.0", { 0, 0, 0, 0 } },
+    { "C9AboutTheUniverse.0", { 2, 2, 0 } },
+    { "Lyrith.-Journey-.0", { ALWAYS, ALWAYS, 1, ALWAYS } },
+  }
+  local LEVELS = { "EZ", "HD", "IN", "AT" }
+  for _, d in ipairs(defs) do
+    local unlocks, levels = {}, {}
+    for i, kind in ipairs(d[2]) do
+      unlocks[i] = ChartUnlock(kind)
+      levels[i] = LEVELS[i]
+    end
+    songs[#songs + 1] = { songsId = d[1], levels = Array(levels), unlockInfo = Array(unlocks) }
+  end
+  local chapters = Array({
+    { chapterCode = "MainStory1", unlockInfo = { unlockMode = SHOWN },
+      songInfo = { songs = List({ ChapterSongItem("Glaciaxion.SunsetRay.0", ALWAYS, SHOWN) }) } },
+    { chapterCode = "MainStory8", unlockInfo = { unlockMode = 1 },
+      songInfo = { songs = List({ ChapterSongItem("Chapter8.TheChariotREVIIVAL.0", 0, 1) }) } },
+    { chapterCode = "Chapter9", unlockInfo = { unlockMode = 3 },
+      songInfo = { songs = List({ ChapterSongItem("C9AboutTheUniverse.0", 2, 2) }) } },
+    { chapterCode = "Legacy", unlockInfo = { unlockMode = 2 },
+      songInfo = { songs = List({ ChapterSongItem("Lyrith.-Journey-.0", 1, SHOWN) }) } },
+  })
+  return { chapters = chapters, song = { AllSongsBypassLimited = List(songs) }, songs = songs }
+end
+
+-- the game's decision, as GameInformation.CheckSongUnlock makes it for these branches: the charts of a song -1
+-- (always unlocked) or 0 (played) are unlocked
+function M.CheckSongUnlock(world, id)
+  local song
+  for _, s in ipairs(world.songs) do
+    if s.songsId == id then song = s end
+  end
+  if not song then error("no song " .. tostring(id)) end
+  local kind, chart = nil, {}
+  for i = 0, #song.levels - 1 do
+    local k = song.unlockInfo[i] and song.unlockInfo[i].unlockType or 0
+    chart[i] = k == -1 or k == 0
+    if k ~= -1 and kind == nil then kind = 0 end
+  end
+  if kind == nil then kind = -1 end
+  return kind, chart
+end
+
+-- SongSelectorItem.ctor's own line: Unlocked = unlockType == -1
+function M.Item(world, id)
+  local kind, charts = M.CheckSongUnlock(world, id)
+  local song
+  for _, s in ipairs(world.songs) do
+    if s.songsId == id then song = s end
+  end
+  return {
+    songInfo = song,
+    ["<Unlocked>k__BackingField"] = kind == -1,
+    ["<PlayableLevelCount>k__BackingField"] = #song.levels,
+    ["<SelectorTargetWidth>k__BackingField"] = 200,
+    unlockType = kind,
+    chartUnlock = charts,
+  }
+end
+
+-- the chapter screen: a card is drawn locked while its mode is not 0
+function M.CardLocked(card) return card.unlockInfo.unlockMode ~= 0 end
+
+-- Phigros++ -------------------------------------------------------------------------------------------------------
+
+M.toasts, M.timers, M.afters = {}, {}, {}
+
+function M.Load(path, opts)
+  opts = opts or {}
+  local handlers, settings, buttons, rows, tabs = {}, {}, {}, {}, {}
+  local values, writes = {}, {}
+  local backup = {}
+
+  local env = {
+    CS = setmetatable({}, {
+      __index = function(t, k)
+        local v = opts.cs and opts.cs[k]
+        if v ~= nil then
+          rawset(t, k, v)
+          return v
+        end
+        error("the mod reached CS." .. tostring(k), 2)
+      end,
+    }),
+    phigrospp = {
+      root = opts.root or "/tmp/unlock-all-test",
+      charts = { custom = function(id) return (opts.custom or {})[id] == true end },
+      write = function(p, data) writes[#writes + 1] = { path = p, data = data } ; backup[p] = data end,
+      read = function(p)
+        if backup[p] then return backup[p] end
+        error("no such file " .. tostring(p))
+      end,
+      ui = { text = function() return { transform = {} } end, colours = {} },
+    },
+    setting = function(label, default, options)
+      settings[#settings + 1] = { label = label, default = default, options = options }
+      if values[label] == nil then values[label] = default end
+      return function(value)
+        if value ~= nil then values[label] = value end
+        return values[label]
+      end
+    end,
+    button = function(label, fn, options) buttons[#buttons + 1] = { label = label, fn = fn, options = options } end,
+    row = function(height, draw, options) rows[#rows + 1] = { height = height, draw = draw, options = options } end,
+    tab = function(name) tabs[#tabs + 1] = name end,
+    toast = function(message) M.toasts[#M.toasts + 1] = message end,
+    hook = function(class, name, params, callbacks)
+      if type(params) == "table" then callbacks = params end
+      local list = opts.hooks or {}
+      list[#list + 1] = { class = class, name = name, callbacks = callbacks }
+      opts.hooks = list
+      return #list
+    end,
+    every = function(seconds, fn)
+      local timer = { seconds = seconds, fn = fn }
+      M.timers[#M.timers + 1] = timer
+      return function() for i, t in ipairs(M.timers) do if t == timer then table.remove(M.timers, i) return end end end
+    end,
+    after = function(seconds, fn) M.afters[#M.afters + 1] = { seconds = seconds, fn = fn } end,
+    on = function(event, fn) handlers[event] = handlers[event] or {}; table.insert(handlers[event], fn) end,
+  }
+  -- the standard library, as a mod gets it
+  for _, name in ipairs({ "assert", "error", "type", "tostring", "tonumber", "ipairs", "pairs", "next", "select",
+      "pcall", "xpcall", "setmetatable", "getmetatable", "rawget", "rawset", "rawequal", "rawlen", "unpack", "table",
+      "string", "math", "utf8", "os", "io", "load", "loadfile", "require", "coroutine", "debug" }) do
+    env[name] = _G[name]
+  end
+  env.print = function(...) end
+  env._G = env
+
+  assert(loadfile(path, "t", env))()
+
+  local api
+  api = {
+    hooks = opts.hooks or {},
+    settings = settings,
+    buttons = buttons,
+    rows = rows,
+    tabs = tabs,
+    values = values,
+    writes = writes,
+    -- runs the hooks of a method: every before, then every after, whose result replaces the method's
+    call = function(class, name, self, ...)
+      -- a class by the name CS holds it under, or the class itself
+      local wanted = type(class) == "string" and (opts.cs or {})[class] or class
+      -- lua keeps one value of a call that isn't the last argument, so the arguments are packed once
+      local passed = table.pack(self, ...)
+      local function invoke(fn, result)
+        local all = table.pack(table.unpack(passed, 1, passed.n))
+        all[all.n + 1], all.n = result, all.n + 1
+        return fn(table.unpack(all, 1, all.n))
+      end
+      local ran, result = false, nil
+      for _, h in ipairs(api.hooks) do
+        if h.class == wanted and h.name == name then
+          ran = true
+          if h.callbacks.before then invoke(h.callbacks.before) end
+        end
+      end
+      for _, h in ipairs(api.hooks) do
+        if h.class == wanted and h.name == name and h.callbacks.after then
+          local replaced = invoke(h.callbacks.after, result)
+          if replaced ~= nil then result = replaced end
+        end
+      end
+      return result, ran
+    end,
+    event = function(event, ...)
+      for _, fn in ipairs(handlers[event] or {}) do fn(...) end
+    end,
+    setting = function(label, value)
+      values[label] = value
+      api.event("setting", label, value)
+    end,
+    ticks = function()
+      for _, t in ipairs(M.timers) do t.fn() end
+    end,
+    afters = function()
+      local list = M.afters
+      M.afters = {}
+      for _, a in ipairs(list) do a.fn() end
+    end,
+    timers = function() return #M.timers end,
+  }
+  for _, b in ipairs(buttons) do
+    if type(b.label) == "function" then b.label = b.label() end
+  end
+  return api
+end
+
+return M
