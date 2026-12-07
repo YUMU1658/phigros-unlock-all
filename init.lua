@@ -321,6 +321,57 @@ hookMethod(CS.GameInformation, "GetRemainingUnlockTimes", {
   end,
 })
 
+-- the story's own progress, answered while the switch is on ------------------------------------------------------
+--
+-- the ninth chapter is not one flag. the game asks its save several questions while it builds a screen, and each
+-- answer draws a different card: GameCompleted "4.0" whether the chapter's card is in the list at all,
+-- Chapter9Phase2Passed whether the card wears a fake cover, chapter8Passed whether "All Song" leaves chapter 8 out of
+-- its list, and the C9...Unlocked keys whether its songs are there. Challenge Mode and All Song are not stored
+-- chapters either: GameInformation.GetChapterWithCode makes them from AllSongsBypassLimitedAndOthers, keeping only the
+-- songs whose CheckSongUnlock doesn't answer locked, so the flags below are what makes the two of them whole.
+--
+-- the same keys are never written back. GameProgressSaveModule saves what it loaded, so one write would put the
+-- answers this mod gives onto the disk: skipping them is what keeps "no save is written" true.
+local DONE_BOOL = {
+  chapter8Passed = true,               -- "All Song" keeps chapter 8 out of its list until this is true
+  Chapter9Phase2Passed = true,         -- a finished second phase: no fake cover, no locked selector
+  C9BaselineChallengeReached = true,   -- its last step, reached
+  -- what the ninth chapter's story unlocks as it goes
+  C9ImplexroughUnlocked = true, C9AboutTheUniverseUnlocked = true, C9EvanescentUnlocked = true,
+  C9ExoplanetaryMirageUnlocked = true, C9EntranceToTheChaosUnlocked = true, C9S6Unlocked = true,
+  C9AmetrineUnlocked = true, C9PetrichorUnlocked = true, C9HateUnlocked = true,
+  C9DesultorySignalsUnlocked = true, C9MessageUnlocked = true, C9HappyEndingUnlocked = true,
+}
+local DONE_INT = { Chapter9Phase2Step = 4 } -- Chapter9Phase2State.Step: 4 is BaselineChallenge, the last one
+local DONE_STRING = { GameCompleted = "4.0" } -- the version the game compares against to call the main story over
+
+-- a read answers the value above, a write to the same key is dropped
+local READS = { LoadBool = DONE_BOOL, LoadInt = DONE_INT, LoadString = DONE_STRING }
+local WRITES = { SaveBool = DONE_BOOL, SaveInt = DONE_INT, SaveString = DONE_STRING }
+
+do
+  local ok, class = pcall(function() return CS.SaveManagement end)
+  if not ok or class == nil then
+    print("unlock-all: this version of the game has no SaveManagement, so its progress is left as it is")
+  else
+    -- static methods, so a callback is handed the arguments and nothing else: the key first, the answer last
+    for _, name in ipairs({ "LoadBool", "LoadInt", "LoadString" }) do
+      local answers = READS[name]
+      hookMethod(class, name, {
+        after = function(key, _, _)
+          if enabled() and answers[key] ~= nil then return answers[key] end
+        end,
+      })
+    end
+    for _, name in ipairs({ "SaveBool", "SaveInt", "SaveString" }) do
+      local answers = WRITES[name]
+      hookMethod(class, name, {
+        skip = function(key) return enabled() and answers[key] ~= nil end,
+      })
+    end
+  end
+end
+
 -- the catalog is made once, when GameInformation starts: a reload after that applies again
 hookMethod(CS.GameInformation, "Awake", { after = apply })
 
@@ -387,7 +438,8 @@ row(150, function(area, font)
   local width = area.rect.m_Width
   -- a row is laid out from its bottom left corner, as update.lua's preview row is
   local text = phigrospp.ui.text(area, "unlock-all-note", font, { 0, 145 }, { width, 0 }, 24, 0, { 0, 1 })
-  text.text = "Only what the game keeps in memory changes: no record, no RKS and no save is written. A reload of " ..
-    "the mods keeps the game's values as it finds them, so turn the switch back on after one."
+  text.text = "Only what the game keeps in memory changes: no record, no RKS and no save is written. Chapter 9, " ..
+    "Challenge Mode and All Song are answered while the switch is on, and the save is left as it is, so quitting the " ..
+    "game or turning the switch off puts its own progress back."
   text.color, text.horizontalOverflow = { 1, 1, 1, 0.6 }, 0 -- UpperLeft, Wrap
 end, { tab = TAB })

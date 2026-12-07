@@ -363,5 +363,92 @@ do
   end
 end
 
+-- 15: the ninth chapter and the story flags it is read from ----------------------------------------------------------
+do
+  local world10 = H.World()
+  local save = H.Save({ chapter8Passed = false, Chapter9Phase2Passed = false, Chapter9Phase2Step = 2,
+    GameCompleted = "3.9", ChallengeModeRank = 3, Chapter9SecretPassword = "poyidomejiu1", C9HappyEndingUnlocked = false })
+  local cs = classes(world10, { selector = selector({}) })
+  cs.SaveManagement = save.class
+  local mod10 = H.Load("init.lua", { cs = cs, original = save.class })
+
+  local function load(key, default) return mod10.call("SaveManagement", "LoadBool", key, default) end
+  local function loadInt(key, default) return mod10.call("SaveManagement", "LoadInt", key, default) end
+  local function loadStr(key, default) return mod10.call("SaveManagement", "LoadString", key, default) end
+  local function saveIt(name, key, value) return mod10.call("SaveManagement", name, key, value) end
+
+  check("the switch is off at first, and the save answers for itself",
+    load("Chapter9Phase2Passed", false) == false and loadStr("GameCompleted", "") == "3.9")
+
+  mod10.setting("Unlock everything", true)
+
+  check("the second phase of chapter 9 answers passed", load("Chapter9Phase2Passed", false) == true)
+  check("the step it saves answers its last one", loadInt("Chapter9Phase2Step", 0) == 4)
+  check("the main story answers the version the game calls finished", loadStr("GameCompleted", "") == "4.0")
+  check("chapter 8 answers passed, so All Song's list keeps its songs", load("chapter8Passed", false) == true)
+  check("every song of the ninth chapter answers unlocked", load("C9HappyEndingUnlocked", false) == true
+    and load("C9DesultorySignalsUnlocked", false) == true and load("C9AboutTheUniverseUnlocked", false) == true)
+
+  -- the keys this mod has no business answering
+  check("the secret password is left as the save has it",
+    loadStr("Chapter9SecretPassword", "") == "poyidomejiu1", loadStr("Chapter9SecretPassword", ""))
+  check("the challenge rank is left as the save has it", loadInt("ChallengeModeRank", 0) == 3)
+  check("a key it doesn't know is left as the save has it", load("someOtherFlag", true) == true)
+
+  -- what the game saves is dropped for those keys, and only those: a save module that writes back what it read must
+  -- never put these answers on the disk
+  local wrote = save.writes
+  local dropped = saveIt("SaveBool", "Chapter9Phase2Passed", false)
+  local alsoDropped = saveIt("SaveString", "GameCompleted", "3.9")
+  check("a save of one of them doesn't reach the save", save.writes == wrote and dropped == nil and alsoDropped == nil)
+  saveIt("SaveBool", "C9HappyEndingUnlocked", false)
+  check("nor any of the others", save.writes == wrote and save.values.C9HappyEndingUnlocked == false)
+  saveIt("SaveInt", "ChallengeModeRank", 7)
+  check("a save of another key still writes", save.values.ChallengeModeRank == 7 and save.writes == wrote + 1)
+
+  -- locking again hands the game's own values back
+  mod10.setting("Unlock everything", false)
+  check("locking again answers the save's own second phase", load("Chapter9Phase2Passed", false) == false)
+  check("and its own step", loadInt("Chapter9Phase2Step", 0) == 2)
+  check("and its own completion", loadStr("GameCompleted", "") == "3.9")
+end
+
+-- 16: the chapter 9 card is drawn from those flags, and gets no fake cover ------------------------------------------
+do
+  -- ChapterSelector.Start reads GameCompleted to decide whether the chapter 9 card wears the cover of its second
+  -- phase, and Chapter9Phase2Passed to decide whether it keeps the card at all
+  local world11 = H.World()
+  local save = H.Save({ GameCompleted = "", Chapter9Phase2Passed = false, Chapter8Passed = false })
+  local cards = { { chapterCode = "MainStory9", unlockInfo = { unlockMode = 3 } } }
+  local screen = selector(cards)
+  local cs = classes(world11, { selector = screen })
+  cs.SaveManagement = save.class
+  local mod11 = H.Load("init.lua", { cs = cs, original = save.class })
+  mod11.setting("Unlock everything", true)
+  mod11.call("ChapterSelector", "Start", screen)
+
+  local function covered()
+    -- the branch the game takes with the flags off: a fake cover, the second phase's
+    local completed = mod11.call("SaveManagement", "LoadString", "GameCompleted", "")
+    local passed = mod11.call("SaveManagement", "LoadBool", "Chapter9Phase2Passed", false)
+    return not (completed == "4.0" and passed)
+  end
+  check("the ninth chapter's card is drawn finished, without a fake cover", covered() == false)
+  check("and its own card rule is lifted with the rest", cards[1].unlockInfo.unlockMode == 0)
+end
+
+-- 17: a game without SaveManagement still unlocks the catalog --------------------------------------------------------
+do
+  local world12 = H.World()
+  local before12 = snapshot(world12)
+  local mod12 = H.Load("init.lua", { cs = classes(world12, { selector = selector({}) }) })
+  mod12.setting("Unlock everything", true)
+  mod12.call("SongSelector", "Start", {})
+  check("a missing SaveManagement doesn't keep the catalogue from unlocking",
+    world12.chapters[1].unlockInfo.unlockMode == 0 and world12.songs[1].unlockInfo[0].unlockType == -1)
+  mod12.setting("Unlock everything", false)
+  check("and locking again still restores the game's own values", same(before12, snapshot(world12)))
+end
+
 print(("\n%d checks, %d failed"):format(checks, failures))
 os.exit(failures == 0 and 0 or 1)

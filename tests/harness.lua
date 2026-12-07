@@ -119,6 +119,38 @@ end
 -- the chapter screen: a card is drawn locked while its mode is not 0
 function M.CardLocked(card) return card.unlockInfo.unlockMode ~= 0 end
 
+-- SaveManagement, as the game calls it: PlayerPrefs under a key, with the value the caller asked for by default. the
+-- three kinds are kept apart, as PlayerPrefs keeps them, and every call is recorded so a test can see what the mod
+-- answered and whether a write went through
+function M.Save(values)
+  local save = { values = values or {}, reads = 0, writes = 0, written = {}, read = {} }
+  local class = {}
+  local function reader(kind, name)
+    class[name] = function(key, value)
+      save.reads = save.reads + 1
+      save.read[#save.read + 1] = { key = key, kind = kind }
+      local stored = save.values[key]
+      if stored == nil then return value end -- PlayerPrefs' own default, which the game passes in
+      return stored
+    end
+  end
+  local function writer(kind, name)
+    class[name] = function(key, value)
+      save.writes = save.writes + 1
+      save.written[#save.written + 1] = { key = key, value = value, kind = kind }
+      save.values[key] = value
+    end
+  end
+  reader("bool", "LoadBool")
+  reader("int", "LoadInt")
+  reader("str", "LoadString")
+  writer("bool", "SaveBool")
+  writer("int", "SaveInt")
+  writer("str", "SaveString")
+  save.class = class
+  return save
+end
+
 -- Phigros++ -------------------------------------------------------------------------------------------------------
 
 M.toasts, M.timers, M.afters = {}, {}, {}
@@ -189,7 +221,6 @@ function M.Load(path, opts)
   end
   env.print = function(...) end
   env._G = env
-
   assert(loadfile(path, "t", env))()
 
   local api
@@ -202,7 +233,9 @@ function M.Load(path, opts)
     tabs = tabs,
     values = values,
     writes = writes,
-    -- runs the hooks of a method: every before, then every after, whose result replaces the method's
+    -- runs the hooks of a method: every before, then the method itself, then every after, whose result replaces what
+    -- it returned. a skip that answers true is the method not running at all, and its after not either, as Phigros++
+    -- does it. `run` is the method the game would have run
     call = function(class, name, self, ...)
       -- a class by the name CS holds it under, or the class itself
       local wanted = type(class) == "string" and (opts.cs or {})[class] or class
@@ -213,20 +246,27 @@ function M.Load(path, opts)
         all[all.n + 1], all.n = result, all.n + 1
         return fn(table.unpack(all, 1, all.n))
       end
-      local ran, result = false, nil
+      local ran, result, skipped = false, nil, false
+      local matched = {}
       for _, h in ipairs(api.hooks) do
         if h.class == wanted and h.name == name then
           ran = true
+          matched[#matched + 1] = h
           if h.callbacks.before then invoke(h.callbacks.before) end
+          if h.callbacks.skip and invoke(h.callbacks.skip) == true then skipped = true end
         end
       end
-      for _, h in ipairs(api.hooks) do
-        if h.class == wanted and h.name == name and h.callbacks.after then
-          local replaced = invoke(h.callbacks.after, result)
-          if replaced ~= nil then result = replaced end
+      if not skipped then
+        local original = opts.original and opts.original[name]
+        if original then result = original(table.unpack(passed, 1, passed.n)) end
+        for _, h in ipairs(matched) do
+          if h.callbacks.after then
+            local replaced = invoke(h.callbacks.after, result)
+            if replaced ~= nil then result = replaced end
+          end
         end
       end
-      return result, ran
+      return result, ran, skipped
     end,
     event = function(event, ...)
       for _, fn in ipairs(handlers[event] or {}) do fn(...) end

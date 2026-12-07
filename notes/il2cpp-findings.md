@@ -89,7 +89,7 @@ public class SongSelectorItem {              // 4035
 }
 ```
 
-### 存档模块（**未被 mod 使用**，仅用于确认解锁不写盘）
+### 存档模块
 
 ```csharp
 public class GameProgressSaveModule : ISaveModule {  // 3849
@@ -103,7 +103,80 @@ public class GameProgressSaveModule : ISaveModule {  // 3849
 ```
 
 存档键格式：`SaveManagement.Encrypt(key)` / `EncryptDES(key)`，成绩是 `"<songsId>.Record.<level>"`（字符串常量
-`".Record."`，地址 `0x42AB950`）。mod 刻意不走这条路。
+`".Record."`，地址 `0x42AB950`）。mod 不写这条路，但**读**它——v1.1.0 起用它回答第九章的完成度，见下节。
+
+`SaveManagement`（TypeDefIndex 3622）是静态类，键就是明文字符串，值分 bool / int / float / DateTime / string 五种：
+
+```
+HasKey 0x1CC4714   SaveBool 0x1CC509C   SaveInt 0x1CC5150   SaveString 0x1CC535C
+LoadBool 0x1CC53D8  LoadInt 0x1CC5DE8    LoadString 0x1CC6248
+```
+
+## 第九章、课题模式与全部歌曲
+
+### 两张合成卡不是章节资源
+
+`ChapterSelector` 的卡来自 `GameInformation.chapters`，但 `"AllSong"` 和 `"ChallengeMode"` 不在这张表里：
+`GameInformation.GetChapterWithCode`（RVA `0x1CBC4B8`）接到这两个 code 时**现造**一个 `Chapter`：
+
+- `0x1CBC694` 起遍历 `chapters` 找 code 相等的项，找不到就到 `0x1CBC6AC` 比较 `"AllSong"`、`0x1CBC6C4` 比较
+  `"ChallengeMode"`，两个都不等才走 `"Can not find chapter with code : \""` 的错误出口。
+- `"AllSong"` 分支：`0x1CBC754` 取 `song.AllSongsBypassLimitedAndOthers`，`0x1CBC7B0` 调
+  `SaveManagement.LoadBool("chapter8Passed", false)` —— **为 false 时把第八章的歌从列表里剔掉**，然后对每首歌调
+  `CheckSongUnlock`（`0x1CBCA00`），`unlockType != -1` 的才 `Add`。
+- `"ChallengeMode"` 分支：从 `challengeSongItems` 取 id（`0x1CBC8F4` 起），同样过 `CheckSongUnlock`。
+
+所以这两个入口没有独立开关：**把章节/歌曲解锁规则改掉、并让 `chapter8Passed` 与第九章旗标为真，它们自然就完整了。**
+场景侧两个入口本来就在 `assets/bin/Data/level6`：`AllSong` GameObject（path id 656）与其下的 `ClassMode`
+（path id 17），按钮回调串是 `LoadSongSelector` + `"ChallengeMode"`；`"ClassMode"` 只是物件名，代码里没有这个字符串。
+
+### `ChapterSelector.Start` 读的存档键
+
+`RVA 0x1D56090`，把 `adrp`+`ldr` 的槽经 `.rela.dyn` 反查 `ScriptString` 得到（`literals.py` 的做法）：
+
+```
+GameCompleted 0x1D56374 / 0x1D56244   chapter8Passed 0x1D563D8 / 0x1D568AC
+Chapter9Phase2Passed 0x1D56D90        chapter8UnlockSecondPhase 0x1D5693C
+finishLegacyChapter 0x1D56268         ReadSideStory4Begin 0x1D562EC
+IsSimulateMode 0x1D56A44              LastChapterSelectorIndex 0x1D56214
+LastChapterSelectorPos 0x1D56FE4      NowLevel 0x1D571E8
+```
+
+第九章卡的封面走 `MainStory9` 分支（`0x1D56D60` 比较、`0x1D56DA0` 读 `Chapter9Phase2Passed`）：为 true 时用
+`MainStory9_2` 的封面，否则把 `fakeCoverCode` / `fakeCoverBlurCode`（`ChapterSelectorUnlockInfo` 0x30 / 0x38）
+设成第二阶段的假封面。
+
+### 第九章的键（`GameProgressSaveModule..ctor` 的局部函数）
+
+| 局部函数 | 键 | 类型 |
+|---|---|---|
+| `<Serialize>g__SerializeChapter9Keys\|39_7` | `Chapter9UnlockBegin` / `Chapter9UnlockSecondPhaseBegin` / `Chapter9Phase2Passed` / `Chapter9Phase2Step` / `C9BaselineChallengeReached` | bool ×4, int |
+| 同上 | `C9SecretChallengeLifeTier` / `C9SecretChallengeSelectedLifeTier` / `C9SecretChallengePendingLifeUnlock` | int / int / bool |
+| 同上 | `Chapter9SecretPassword` | string（默认 `"0"`） |
+| `<Apply>g__SaveChapter9Keys` | 与上表同键 | — |
+
+`Chapter9Phase2State.Step`（TypeDefIndex 4404）是常量而不是枚举：
+
+```
+Phase2Entry = 0  AwaitTrueHomeTrueWorld = 1  AwaitAmetrine = 2  AwaitPetrichor = 3  BaselineChallenge = 4
+```
+
+所以“第二阶段走完”= `Chapter9Phase2Step == 4` 且 `Chapter9Phase2Passed == true`。
+
+### 为什么要连写侧一起守
+
+`GameProgressSaveModule.Apply()` 内部经 `<Apply>g__Save*` 局部函数调用 `SaveManagement.SaveBool/SaveInt/SaveString`
+把**它加载到的值**回写。只伪造读侧的话，下一次 `Apply()` 就会把这些值落盘，`playerprefs.xml` 立刻被污染。
+因此 mod 对同一张键表成对处理：开时读侧答“已完成”，写侧直接跳过。
+
+### 反例：不改的键
+
+- `Chapter9SecretPassword`：`C9SecretAssetBundleProvider.SetPassword` 用它解密第九章的秘密 bundle，改它会让资源加载失败。
+- `C9SecretChallengeLifeTier` / `SelectedLifeTier` / `PendingLifeUnlock`：生命限制档位，属难度不属完成度。
+- `ChallengeModeRank`、`C8*Unlocked`、`*INSGrade`：评级与成绩位，属“记录”，mod 一贯不伪造。
+
+`RemoveAllSongControl.Awake`（`0x1D5A144`）也读 `GameCompleted` / `chapter8Passed` 决定是否 `Destroy` 旧的全部歌曲入口
+物件——这也是 `GameCompleted` 必须为 `"4.0"` 而不能只改第九章旗标的原因之一。
 
 ## 判定逻辑（反汇编确认）
 
@@ -196,6 +269,15 @@ public class Key {                                             // 3597
 | `literals.py <addr>...` | 把 `adrp`+`ldr` 解析成 `stringliteral.json` 里的字符串 |
 | `extract.py` | 按需抽出 `dump.cs` 里的类定义 |
 | `peek.py` | 读 ELF 段与指定虚拟地址 |
+
+`literals.py` 的关键一步容易被忽略：`script.json` 的 `ScriptString.Address` 是 **metadata usage 槽**的地址，
+不是代码里 `ldr` 的那个槽。要先用 ELF 的 `.rela.dyn` 把类型 `1027`（`R_AARCH64_RELATIVE`）的重定位读出来，
+建一张“数据槽 → usage 槽”的反表，再把代码里的 `adrp`+`ldr` 算出的地址拿去查。直接拿 `ScriptString` 地址
+去 grep 代码会一无所获。
+
+另外：全 `.text` 用 capstone 逐条反汇编会跑不完（`libil2cpp.so` 一百多 MB，超过两分钟）。改成裸 `u32` 扫描
+`adrp`（`(w & 0x9F000000) == 0x90000000`）和 `ldr`（`(w & 0xFFC00000) == 0xF9400000`）两个掩码即可，
+秒级完成，本文所有 `0x1D56D90` 这类地址都是这么找出来的。
 
 ## 复现步骤（游戏更新后）
 
